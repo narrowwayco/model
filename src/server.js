@@ -16,6 +16,27 @@ const { API_BASE_URL } = require('./config/apiConfig');
 const app = express();
 const server = createServer(app);
 const { getMainWindow } = require('./windows/mainWindow');
+const { createRemoteControl } = require('./services/remoteControl');
+const {createRemoteManufacturing}=require('./services/remoteManufacturing');
+const serialOperations=require('./services/serialOrderManager');
+const SerialDataManager=require('./services/serialDataManager');
+const remotePolling=new SerialDataManager(serialCommCom1);
+const remoteManufacture=createRemoteManufacturing({
+    getUser:()=>getUser(),stopPolling:()=>remotePolling.stopPolling(),startPolling:()=>remotePolling.startPolling(),
+    startOrder:serialOperations.startOrder,adminDrinkOrder:serialOperations.adminDrinkOrder,
+    assertReady:async()=>{
+        const win=getMainWindow();
+        if(!win || win.isDestroyed())throw Error('WINDOW_UNAVAILABLE');
+        const idle=await win.webContents.executeJavaScript(`typeof isPaying !== 'undefined' && !isPaying && typeof remainingSeconds !== 'undefined' && remainingSeconds === 0 && typeof orderList !== 'undefined' && orderList.length === 0`);
+        if(!idle)throw Error('LOCAL_ORDER_BUSY');
+        for(let i=0;i<3;i++){
+            const fresh=await serialCommCom1.writeCommand('RD1\r');
+            if(!fresh || fresh._length<41 || fresh.autoOperationState!=='정지')throw Error('MACHINE_NOT_IDLE');
+        }
+        if(!await win.webContents.executeJavaScript(`!isPaying && remainingSeconds === 0 && orderList.length === 0`))throw Error('LOCAL_ORDER_BUSY');
+    },
+});
+const remoteControl = createRemoteControl({ getWindow: getMainWindow, getVersion: () => electronApp.getVersion(),manufacture:remoteManufacture });
 
 const isDevelopment = process.env.MODEL_ENV === 'development';
 const appPath = isDevelopment ? path.resolve(process.cwd()) : process.resourcesPath;
@@ -59,6 +80,14 @@ app.use(cors({
 
 // Middleware
 app.use(express.json());
+app.post('/iot/enrollment-challenge', async (req,res)=>{
+    res.set('Cache-Control','no-store');
+    try {
+        const controller=require('./iot/controller').getMachineIot();
+        if(!controller)throw Error('NOT_READY');
+        res.json(await controller.challenge(req.body));
+    } catch {res.status(403).json({accepted:false});}
+});
 app.post('/machine-token-enrollment', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     try {
@@ -109,12 +138,12 @@ app.use(Cup);
 app.use(Admin);
 
 app.get('/version', (req, res) => {
-    const packageJson = JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf-8'));
-    res.json({ version: packageJson.version });
+    res.json({ version: remoteControl.getStatus().version });
 });
 
 app.get('/status', (req, res) => {
-    res.status(200).json({ status: 'OK', uptime: process.uptime() });
+    const { status, uptime } = remoteControl.getStatus();
+    res.status(200).json({ status, uptime });
 });
 
 app.get('/health', (req, res) => {
@@ -302,4 +331,4 @@ async function start() {
     });
 }
 
-module.exports = { start, setMainWindow };
+module.exports = { start, setMainWindow, remoteControl };

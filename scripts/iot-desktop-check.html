@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>개발 머신 로그인과 MQTT 테스트</title>
+<style>body{font:16px system-ui;background:#f3f5f8;color:#182234;margin:0;padding:28px}main{max-width:850px;margin:auto}.card{background:white;border:1px solid #dce2ea;border-radius:12px;padding:22px;margin:18px 0}h1{font-size:24px}label{display:block;margin:12px 0 6px}input{box-sizing:border-box;width:100%;padding:12px;border:1px solid #adb9c8;border-radius:6px;font:inherit}button{background:#1767d4;color:white;border:0;border-radius:6px;padding:12px 20px;margin-top:16px;font:inherit;cursor:pointer}button:disabled{opacity:.5}#message{min-height:24px;white-space:pre-wrap}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}.hint{color:#52637a;font-size:14px}</style></head>
+<body><main><h1>개발 머신 로그인과 MQTT 테스트</h1><p>독립 Electron · 실제 장비·결제·시리얼 미사용</p>
+<section class="card"><h2>개발 머신 계정 로그인</h2><p class="hint">관리자 계정이 아닌 개발 머신 계정을 입력하세요. 비밀번호는 저장하지 않습니다. 계정과 machineToken은 별도 테스트 config에 저장합니다.</p>
+<form id="login"><label for="userId">계정</label><input id="userId" name="userId" autocomplete="username" required maxlength="128" placeholder="model0000">
+<label for="password">비밀번호</label><input id="password" name="password" type="password" autocomplete="current-password" required maxlength="256">
+<button id="submit" type="submit">로그인 및 인증서 연결</button></form><p id="message" role="status"></p></section>
+<section class="card"><h2>연결 상태</h2><p id="summary">확인 중…</p><pre id="state"></pre></section></main>
+<script>
+const form=document.getElementById('login'),button=document.getElementById('submit'),message=document.getElementById('message');
+form.addEventListener('submit',async event=>{
+ event.preventDefault();button.disabled=true;message.textContent='개발 서버에 로그인 중입니다…';
+ try{
+  const body=JSON.stringify({userId:document.getElementById('userId').value.trim(),password:document.getElementById('password').value});
+  document.getElementById('password').value='';
+  const response=await fetch('/test-login',{method:'POST',headers:{'Content-Type':'application/json'},body,signal:AbortSignal.timeout(20000)});
+  const data=await response.json();message.textContent=data.message || '응답을 확인해 주세요.';
+ }catch{message.textContent='로그인 요청에 실패했습니다. 연결을 확인하고 다시 시도해 주세요.';}
+ finally{button.disabled=false;}
+});
+let polling=false;
+async function status(){
+ if(polling)return;polling=true;
+ try{
+  const response=await fetch('/test-status',{signal:AbortSignal.timeout(5000)});const data=await response.json();
+  document.getElementById('state').textContent=JSON.stringify(data,null,2);
+  document.getElementById('summary').textContent=(data.userId || '계정 없음')+' · MQTT '+(data.mqtt?.status || '대기')+' · 인증 경로 '+(data.enrollment?.route || '확인 중');
+ }catch{document.getElementById('summary').textContent='상태 조회 재시도 중';}finally{polling=false;}
+}
+void status();setInterval(status,1000);
+</script></body></html>

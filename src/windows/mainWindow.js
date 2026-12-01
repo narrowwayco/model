@@ -31,7 +31,13 @@ async function createMainWindow() {
         if (!user || typeof user !== 'object') {
             throw new Error('Invalid user data.');
         }
+        const previousUser = store.get('user');
         store.set('user', user);
+        // Authentication and remote enrollment remain independent of local page navigation.
+        if (previousUser?.userId !== user.userId || previousUser?.machineToken !== user.machineToken) {
+            try { require('../iot/controller').getMachineIot()?.accountChanged(); }
+            catch { try { require('../logger').warn('[IOT] Account enrollment unavailable; saved login retained.'); } catch {} }
+        }
         return user;
     });
 

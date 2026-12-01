@@ -2,6 +2,11 @@ const { app, BrowserWindow} = require('electron');
 const { loadEnvironment } = require('./config/environment');
 
 loadEnvironment({ isPackaged: app.isPackaged });
+// Packaged development check exits before loading any serial or payment modules.
+if (process.env.MODEL_ENV === 'development' && process.argv.includes('--iot-desktop-check')) {
+    require('../scripts/iot-desktop-check.cjs');
+    return;
+}
 
 const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
@@ -39,6 +44,8 @@ const {setupCloudflare, stopCloudflareTunnel, checkTunnelHealth} = require("./cl
 const { API_BASE_URL } = require('./config/apiConfig');
 const { startNetworkMonitor, stopNetworkMonitor } = require('./services/networkMonitor');
 const { startOrderSalesRetryWorker, stopOrderSalesRetryWorker } = require('./services/orderSalesSync');
+const { startOptionalIot } = require('./iot/optional');
+let developmentIot;
 
 
 
@@ -121,6 +128,15 @@ async function initializeApp() {
         });
 
         server.setMainWindow(mainWindow);
+        // Optional remote transport; never await MQTT or gate local operation on it.
+        developmentIot = startOptionalIot({
+            environment: process.env.MODEL_ENV,
+            enabled: process.env.MODEL_IOT_ENABLED === 'true',
+            directory: path.join(app.getPath('userData'), 'iot'),
+            getUser: require('./util/store').getUser,
+            remote: server.remoteControl,
+            logger: log,
+        });
 
         // 머신헬스체크
         const postMachineHealthCheck = async () => {
@@ -215,6 +231,7 @@ app.whenReady().then(() => {
 
 // ✅ Cloudflare 종료 처리
 app.on('before-quit', () => {
+    developmentIot?.stop();
     stopNetworkMonitor();
     log.info("⚠️ Electron 종료 → Cloudflare Tunnel도 같이 종료");
     serialPolling.stop();
