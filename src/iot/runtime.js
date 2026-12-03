@@ -134,7 +134,7 @@ function startDevelopmentIot({ environment, enabled, directory, getUser, remote,
                         if(!packet.retain && command.deviceId===entry.deviceId && command.userId===entry.userId)progressBox.acknowledge(command);
                         return;
                     }
-                    if(/^[a-f0-9-]{36}$/.test(command.requestId || '') && ['GET_STATUS','REFRESH_ORDER','ADMIN_ORDER','TEST_DRINK','CUP_ORDER','ICE_ORDER'].includes(command.command)){
+                    if(/^[a-f0-9-]{36}$/.test(command.requestId || '') && ['GET_STATUS','REFRESH_ORDER','ADMIN_ORDER','TEST_DRINK','CUP_ORDER','ICE_ORDER',...require('./managementPayload').managementCommands].includes(command.command)){
                         try{logger.warn(`[IOT] Command received; requestId=${command.requestId}; command=${command.command}`);}catch{}
                     }
                     const result=await handler.handleAsync(command, { retained: packet.retain });

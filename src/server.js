@@ -29,7 +29,12 @@ const remoteManufacture=createRemoteManufacturing({
     adminCupOrder:serialOperations.adminCupOrder,adminIceOrder:serialOperations.adminIceOrder,coordinator:deviceCommandQueue,
     assertReady:createRemoteReadiness({getWindow:getMainWindow,readBoard:()=>serialCommCom1.writeCommand('RD1\r'),logger:log}),
 });
-const remoteControl = createRemoteControl({ getWindow: getMainWindow, getVersion: () => electronApp.getVersion(),manufacture:remoteManufacture });
+const management=require('./services/remoteManagement').createRemoteManagement({
+    app:require('electron').app,exec:require('child_process').exec,
+    adminUseWash:serialOperations.adminUseWash,extractorHome:serialOperations.extractorHome,
+    checkForUpdatesManually,logger:log,
+});
+const remoteControl = createRemoteControl({ getWindow: getMainWindow, getVersion: () => electronApp.getVersion(),manufacture:remoteManufacture,management });
 
 const isDevelopment = process.env.MODEL_ENV === 'development';
 const appPath = isDevelopment ? path.resolve(process.cwd()) : process.resourcesPath;
