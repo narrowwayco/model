@@ -2,7 +2,7 @@ const fs=require('fs');const path=require('path');const {createHash}=require('cr
 const {manufacturingCommands,validateManufacturingPayload}=require('./manufacturingPayload');
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const stable=v=>JSON.stringify(v,(_,value)=>value && typeof value==='object' && !Array.isArray(value)?Object.fromEntries(Object.keys(value).sort().map(k=>[k,value[k]])):value);
-function createCommandHandler({directory,deviceId,userId,remote,now=Date.now}){
+function createCommandHandler({directory,deviceId,userId,remote,now=Date.now,onProgress=()=>{},logger}){
  fs.mkdirSync(directory,{recursive:true});
  const file=path.join(directory,'remote-journal.json'),inFlight=new Set();
  const records=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):{};
@@ -27,8 +27,15 @@ function createCommandHandler({directory,deviceId,userId,remote,now=Date.now}){
    if(inFlight.has(input.requestId))return {duplicate:true,result:null};
    previous.pending=true;save();return {duplicate:true,result:previous.response || response(input,'RESULT_UNKNOWN')};
   }
+  // Read-only probes must not consume the physical-command dedup journal forever.
+  // Keep them through expiry plus ten minutes, including uncertain result delivery.
+  // Never prune physical/refresh entries or any operation still in flight.
+  for(const [id,record] of Object.entries(records)){
+   if(record.response?.command==='GET_STATUS' && !inFlight.has(id)
+    && Math.max(record.expiresAt || 0,(record.response.timestamp || 0)+300000)+600000<now())delete records[id];
+  }
   if(Object.keys(records).length>=5000)throw Error('JOURNAL_FULL');
-  records[input.requestId]={digest,pending:true,response:response(input,input.expiresAt<=now()?'EXPIRED':'RESULT_UNKNOWN')};
+  records[input.requestId]={digest,expiresAt:input.expiresAt,pending:true,response:response(input,input.expiresAt<=now()?'EXPIRED':'RESULT_UNKNOWN')};
   save();
   if(input.expiresAt<=now())return {duplicate:true,result:records[input.requestId].response};
   return {duplicate:false};
@@ -51,14 +58,23 @@ function createCommandHandler({directory,deviceId,userId,remote,now=Date.now}){
   async handleAsync(input,options){
    const prepared=prepare(input,options);if(prepared.duplicate)return prepared.result;
    inFlight.add(input.requestId);
+   let sequence=0;
+   let reportedFailure=false;
+   const progress=event=>{if(event.stage==='FAILED'){if(reportedFailure)return;reportedFailure=true;}try{onProgress(input,event,++sequence);}catch{}};
+   if(input.command!=='GET_STATUS')progress({stage:'COMMAND_RECEIVED',status:'STARTED'});
    try{
     let result;
     try{
      if(input.expiresAt<=now())return complete(input,response(input,'EXPIRED'));
-     const data=manufacturingCommands.includes(input.command)?await remote.manufacture(input.command,structuredClone(input.payload),{expiresAt:input.expiresAt}):
+     const data=manufacturingCommands.includes(input.command)?await remote.manufacture(input.command,structuredClone(input.payload),{expiresAt:input.expiresAt,onProgress:progress,requestId:input.requestId}):
       input.command==='GET_STATUS'?remote.getStatus():remote.refresh();
      result=response(input,'SUCCESS',{deviceId,simulated:false,...data});
-    }catch{result=response(input,'FAILED');}
+     if(input.command!=='GET_STATUS')progress({stage:'SERVICE_RETURNED',status:'SUCCEEDED'});
+    }catch(error){
+     const diagnostics=require('../services/remoteDiagnostics'),details=diagnostics.failure(error);
+     diagnostics.write(logger,'error',{requestId:input.requestId,command:input.command,status:'FAILED',...details});
+     if(input.command!=='GET_STATUS')progress({stage:'FAILED',status:'FAILED',details});result=response(input,'FAILED');
+    }
     return complete(input,result);
    }finally{inFlight.delete(input.requestId);}
   }

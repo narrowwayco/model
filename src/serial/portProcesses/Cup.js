@@ -31,6 +31,10 @@ Cup.get('/serial-cup-info', async (req, res) => {
 
 Cup.get('/serial-cup-plastic-use', async (req, res) => {
     try {
+        if(req.remoteControl){
+            const data=await req.remoteControl.manufacture('CUP_ORDER',{cup:'plastic'},req.remoteOptions);
+            return res.json({status:200,result:'success',message:'Cup service returned',data});
+        }
 
         const data = await req.serialCommCom4.writeCommand('PL\x0D');
         log.info('Serial command response:', data); // 시리얼 응답 로그
@@ -49,6 +53,10 @@ Cup.get('/serial-cup-plastic-use', async (req, res) => {
 
 Cup.get('/serial-cup-paper-use', async (req, res) => {
     try {
+        if(req.remoteControl){
+            const data=await req.remoteControl.manufacture('CUP_ORDER',{cup:'paper'},req.remoteOptions);
+            return res.json({status:200,result:'success',message:'Cup service returned',data});
+        }
 
         const data = await req.serialCommCom4.writeCommand('PA\x0D');
         log.info('Serial command response:', data); // 시리얼 응답 로그

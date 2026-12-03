@@ -58,6 +58,8 @@ async function createMainWindow() {
 
     // IPC 리스너 설정 - 렌더러로 데이터 전송
     eventEmitter.on('order-update', (data) => {
+        // One remote device finishing must not close the shared screen while another runs.
+        if(data.status==='completed' && require('../services/deviceCommandQueue').deviceCommandQueue.hasWork())return;
         if (win && win.webContents) {
             win.webContents.send('order-update', data);
         }

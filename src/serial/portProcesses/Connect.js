@@ -71,6 +71,10 @@ Connect.post('/start-order', async (req, res) => {
 // 어드민 주문 엔드포인트
 Connect.post('/admin-order', async (req, res) => {
     try {
+        if(req.remoteControl){
+            await req.remoteControl.manufacture('ADMIN_ORDER',req.body,req.remoteOptions);
+            return res.json({success:true,message:'주문 완료'});
+        }
         log.info("[어드민] - 폴링조회 정지");
         await polling.stopPolling(); // 주문 작업을 시작하기 전에 조회 정지
         const reqBody = req.body;

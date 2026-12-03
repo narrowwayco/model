@@ -11,7 +11,7 @@ const {
 const Admin = express.Router();
 const polling = new serialDataManager(serialCommCom1);
 
-function registerAdminOrder(path, executeOrder) {
+function registerAdminOrder(path, executeOrder,command) {
     Admin.post(path, async (req, res) => {
         const { recipe } = req.body || {};
         if (!recipe) {
@@ -23,6 +23,13 @@ function registerAdminOrder(path, executeOrder) {
         }
 
         try {
+            if(req.remoteControl){
+                const payload=command==='CUP_ORDER'?{cup:recipe.cup}:command==='ICE_ORDER'?
+                    {recipe:{name:recipe.name || '원격 얼음',iceTime:recipe.iceTime,waterTime:recipe.waterTime}}:
+                    {recipe:{...recipe,userId:recipe.userId || (await require('../../util/store').getUser())?.userId}};
+                await req.remoteControl.manufacture(command,payload,req.remoteOptions);
+                return res.json({status:200,result:'success',message:'Command service returned',data:{menuId:recipe.menuId}});
+            }
             await polling.stopPolling();
             await executeOrder(recipe);
             await polling.startPolling(serialCommCom1, 10000);
@@ -45,7 +52,7 @@ function registerAdminOrder(path, executeOrder) {
                 },
             });
         } finally {
-            if (!polling.isPollingActive) {
+            if (!req.remoteControl && !polling.isPollingActive) {
                 try {
                     await polling.startPolling(serialCommCom1, 10000);
                 } catch (error) {
@@ -56,8 +63,8 @@ function registerAdminOrder(path, executeOrder) {
     });
 }
 
-registerAdminOrder('/serial-admin-ice-order', adminIceOrder);
-registerAdminOrder('/serial-admin-cup-order', adminCupOrder);
-registerAdminOrder('/serial-admin-drink-order', adminDrinkOrder);
+registerAdminOrder('/serial-admin-ice-order', adminIceOrder,'ICE_ORDER');
+registerAdminOrder('/serial-admin-cup-order', adminCupOrder,'CUP_ORDER');
+registerAdminOrder('/serial-admin-drink-order', adminDrinkOrder,'TEST_DRINK');
 
 module.exports = Admin;

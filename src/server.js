@@ -18,23 +18,16 @@ const server = createServer(app);
 const { getMainWindow } = require('./windows/mainWindow');
 const { createRemoteControl } = require('./services/remoteControl');
 const {createRemoteManufacturing}=require('./services/remoteManufacturing');
+const {createRemoteReadiness}=require('./services/remoteReadiness');
 const serialOperations=require('./services/serialOrderManager');
 const SerialDataManager=require('./services/serialDataManager');
 const remotePolling=new SerialDataManager(serialCommCom1);
+const {deviceCommandQueue}=require('./services/deviceCommandQueue');
 const remoteManufacture=createRemoteManufacturing({
     getUser:()=>getUser(),stopPolling:()=>remotePolling.stopPolling(),startPolling:()=>remotePolling.startPolling(),
     startOrder:serialOperations.startOrder,adminDrinkOrder:serialOperations.adminDrinkOrder,
-    assertReady:async()=>{
-        const win=getMainWindow();
-        if(!win || win.isDestroyed())throw Error('WINDOW_UNAVAILABLE');
-        const idle=await win.webContents.executeJavaScript(`typeof isPaying !== 'undefined' && !isPaying && typeof remainingSeconds !== 'undefined' && remainingSeconds === 0 && typeof orderList !== 'undefined' && orderList.length === 0`);
-        if(!idle)throw Error('LOCAL_ORDER_BUSY');
-        for(let i=0;i<3;i++){
-            const fresh=await serialCommCom1.writeCommand('RD1\r');
-            if(!fresh || fresh._length<41 || fresh.autoOperationState!=='정지')throw Error('MACHINE_NOT_IDLE');
-        }
-        if(!await win.webContents.executeJavaScript(`!isPaying && remainingSeconds === 0 && orderList.length === 0`))throw Error('LOCAL_ORDER_BUSY');
-    },
+    adminCupOrder:serialOperations.adminCupOrder,adminIceOrder:serialOperations.adminIceOrder,coordinator:deviceCommandQueue,
+    assertReady:createRemoteReadiness({getWindow:getMainWindow,readBoard:()=>serialCommCom1.writeCommand('RD1\r'),logger:log}),
 });
 const remoteControl = createRemoteControl({ getWindow: getMainWindow, getVersion: () => electronApp.getVersion(),manufacture:remoteManufacture });
 
@@ -101,6 +94,10 @@ app.use((req, res, next) => {
     req.serialCommCom1 = serialCommCom1;
     req.serialCommCom3 = serialCommCom3;
     req.serialCommCom4 = serialCommCom4;
+    req.remoteControl=remoteControl;
+    const remoteAbort=new AbortController();
+    res.on('close',()=>remoteAbort.abort());
+    req.remoteOptions={signal:remoteAbort.signal,expiresAt:Date.now()+25000};
     next();
 });
 

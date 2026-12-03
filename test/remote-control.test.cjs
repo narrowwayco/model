@@ -57,3 +57,15 @@ test('production never starts MQTT even when flag supplied', () => {
     const r = startDevelopmentIot({ environment: 'production', enabled: true, connect: () => { called = true; } });
     assert.equal(r.status().status, 'DISABLED'); assert.equal(called, false); r.stop();
 });
+test('old status probes are bounded without pruning physical dedup or pending refresh results',t=>{
+    const f=fixture(t);let clock=10000;
+    const handler=createCommandHandler({...f.options,now:()=>clock});
+    handler.handle(f.input);
+    const status={...f.input,requestId:randomUUID(),command:'GET_STATUS'};
+    handler.handle(status);
+    clock=1000000;
+    handler.handle({...status,requestId:randomUUID(),issuedAt:clock,expiresAt:clock+10000});
+    const records=JSON.parse(fs.readFileSync(path.join(f.options.directory,'remote-journal.json'),'utf8'));
+    assert.ok(records[f.input.requestId]);assert.equal(records[status.requestId],undefined);
+    assert.equal(handler.handle(f.input).status,'SUCCESS');assert.equal(f.calls(),1);
+});

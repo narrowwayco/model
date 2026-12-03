@@ -7,12 +7,13 @@ const IceModule = require("../serial/portProcesses/IceModule");
 const OrderModule = require("../serial/portProcesses/OrderModule");
 const serialDataManager  = require('./serialDataManager');
 const eventEmitter = require('./events');
+const remoteProgress = require('./remoteProgress');
 const Cup = new CupModule(serialCommCom4);
 const Ice = new IceModule(serialCommCom3);
 const Order = new OrderModule(serialCommCom1);
 const McData = new serialDataManager(serialCommCom1);
 
-let menuName = "";
+const orderContext = require('./orderContext');
 
 const allProduct = async () => {
     const user = await getUser();
@@ -69,23 +70,26 @@ const processQueue = async (orderList, menuList) => {
     let totalCount = orderList.reduce((acc, order) => acc + order.count, 0);
     let count = 1;
 
-    for (const order of orderList) {
+    for (const [orderIndex, order] of orderList.entries()) {
         try {
 
             const recipe = menuList.find(menu => menu.menuId === order.menuId);
 
             if (!recipe) {
+                remoteProgress.report('MENU_NOT_FOUND','FAILED',{menuId:String(order.menuId),orderIndex:orderIndex+1});
                 log.error(`레시피를 찾을 수 없음: 메뉴 ID ${order.menuId}`);
                 continue;
             }
 
             for (let i = 0; i < order.count; i++) {
+                remoteProgress.menu({menuId:String(recipe.menuId),orderIndex:orderIndex+1,cupIndex:i+1,totalCups:totalCount});
+                remoteProgress.report('MENU_STARTED');
 
                 // 메뉴 명을 넣어준다
-                menuName = recipe.name;
+                orderContext.name = recipe.name;
 
                 if(recipe.cupYn === "yes") {
-                    eventEmitter.emit('order-update', { menu: menuName, status: 'generalProduct', message: '구매하신 물품을 가져가주세요.' });
+                    eventEmitter.emit('order-update', { menu: orderContext.name, status: 'generalProduct', message: '구매하신 물품을 가져가주세요.' });
                     log.info(`주문 처리 완료 (${i + 1}/${order.count}): ${recipe.name} - [메뉴 ID: ${recipe.menuId}, 주문 ID: ${order.orderId}]`);
                     // ✅ 3초 대기 (Promise 사용)
                     await new Promise(resolve => setTimeout(resolve, 3000));
@@ -98,10 +102,12 @@ const processQueue = async (orderList, menuList) => {
                     count = count + 1;
                     log.info(`주문 처리 완료 (${i + 1}/${order.count}): ${recipe.name} - [메뉴 ID: ${recipe.menuId}, 주문 ID: ${order.orderId}]`);
                 } catch (error) {
+                    remoteProgress.report('MENU_FAILED','FAILED');
                     log.error(`주문 처리 중 오류 발생 (count ${i + 1}/${order.count}): 메뉴 ID ${recipe.menuId}, 오류: ${error.message}`);
-                    eventEmitter.emit('order-update', { menu: menuName, status: 'error', message: error.message });
+                    eventEmitter.emit('order-update', { menu: orderContext.name, status: 'error', message: error.message });
                     throw error;// 전체 주문 중단
                 }
+                remoteProgress.report('MENU_RETURNED','SUCCEEDED');
             }
         } catch (error) {
             log.error(`주문 처리 중 오류 발생: 메뉴 ID ${order.menuId}, 주문 ID ${order.orderId}, 오류: ${error.message}`);
@@ -146,7 +152,7 @@ const processOrder = async (recipe, count, totalCount) => {
                     const isStartValid = await checkCupSensor("있음", 3, true, count, totalCount);
                     if (!isStartValid) {
                         eventEmitter.emit('order-update', {
-                            menu: recipe.name, // 수정: menuName 변수 대신 recipe.name 사용
+                            menu: recipe.name, // 수정: orderContext.name 변수 대신 recipe.name 사용
                             status: 'completed',
                             message: `"120초 경과로 기계가 초기화되었습니다."`
                         });
@@ -154,12 +160,13 @@ const processOrder = async (recipe, count, totalCount) => {
                         throw new Error(`"120초 경과로 기계가 초기화되었습니다."`);
                     } else {
                         // 화면에 전달하는 메세지
-                        eventEmitter.emit('order-update', { menu: `${menuName} ${count} / ${totalCount}`, status: 'drink', message: `맛있는 음료를 만들고 있습니다. 잠시만 기다려주세요.` });
+                        eventEmitter.emit('order-update', { menu: `${orderContext.name} ${count} / ${totalCount}`, status: 'drink', message: `맛있는 음료를 만들고 있습니다. 잠시만 기다려주세요.` });
                     }
                     log.info(`컵 센서 상태 확인 완료: menuId ${recipe.menuId}`);
                 }
 
                 // 각 타입별 작업 처리
+                remoteProgress.report('INGREDIENT_DISPENSING','STARTED',{ingredientType:item.type,itemIndex:index+1,channel:String(item.value1)});
                 switch (item.type) {
                     case 'coffee':
                         await retry(dispenseCoffee, [item.value1, item.value2, item.value3, item.value4], 10, '커피 추출');
@@ -172,11 +179,13 @@ const processOrder = async (recipe, count, totalCount) => {
                         break;
                 }
 
+                remoteProgress.report('INGREDIENT_RETURNED','SUCCEEDED',{ingredientType:item.type,itemIndex:index+1});
+
                 if (index === sortedItems.length - 1) {
                     const isEndValid = await checkCupSensor("없음", 3, true, count, totalCount);
                     if (!isEndValid) {
                         eventEmitter.emit('order-update', {
-                            menu: recipe.name, // 수정: menuName 변수 대신 recipe.name 사용
+                            menu: recipe.name, // 수정: orderContext.name 변수 대신 recipe.name 사용
                             status: 'completed',
                             message: `"120초 경과로 기계가 초기화되었습니다."`
                         });
@@ -204,6 +213,7 @@ const retry = async (fn, args = [], retryCount = 1, label = '작업') => {
     for (let attempt = 0; attempt <= retryCount; attempt++) {
         try {
             log.warn(`[RETRY] ${label} 시도 ${attempt + 1}/${retryCount + 1}`);
+            if(attempt>0)remoteProgress.report('RETRYING','STARTED',{retryCount:attempt});
             return await fn(...args);
         } catch (err) {
             log.error(`[ERROR] ${label} 실패: ${err.message}`);
@@ -214,6 +224,7 @@ const retry = async (fn, args = [], retryCount = 1, label = '작업') => {
 
 // 제조 단계 함수
 const dispenseCup = (recipe, count, totalCount) => {
+    remoteProgress.report('CUP_DISPENSING');
     log.info('////////--------------- 컵 투출 요청 --------------------//////');
     log.info('////////--------------- 컵 투출 요청 --------------------//////');
     log.info('////////--------------- 컵 투출 요청 --------------------//////');
@@ -237,6 +248,7 @@ const dispenseCup = (recipe, count, totalCount) => {
                 const checkCondition = async (counter = 0) => {
                     // 비동기 함수 실행 후 일정 시간 지연
                     if (counter >= 60) {
+                        remoteProgress.report('CUP_TIMEOUT','FAILED');
                         log.error('컵 시간초과 동작 정지 요청을 보냅니다.');
                         await Cup.stopCupMotor();
                         resolve();
@@ -255,6 +267,7 @@ const dispenseCup = (recipe, count, totalCount) => {
                     }
 
                     if ( stopCup >= 2) {
+                        remoteProgress.report('CUP_MOTOR_STOPPED','SUCCEEDED');
                         log.info(`menu: ${recipe.name} - [${recipe.menuId}] : 컵 추출이 완료되었습니다. 동작 정지 요청을 보냅니다.`);
                         await Cup.stopCupMotor();
                         resolve();
@@ -276,6 +289,7 @@ const dispenseCup = (recipe, count, totalCount) => {
 };
 
 const dispenseIce = (recipe, count, totalCount) => {
+    remoteProgress.report('ICE_DISPENSING');
     log.info('////////--------------- 제빙기 추출 요청 --------------------//////');
     log.info('////////--------------- 제빙기 추출 요청 --------------------//////');
     log.info('////////--------------- 제빙기 추출 요청 --------------------//////');
@@ -307,7 +321,7 @@ const dispenseIce = (recipe, count, totalCount) => {
             // 화면 노출 메세지 (3초 뒤 한 번만 표시)
             setTimeout(() => {
                 eventEmitter.emit('order-update', {
-                    menu: `${menuName} ${count} / ${totalCount}`,
+                    menu: `${orderContext.name} ${count} / ${totalCount}`,
                     status: 'ice',
                     message: `제빙기에서 얼음을 받아주세요.`
                 });
@@ -324,7 +338,7 @@ const dispenseIce = (recipe, count, totalCount) => {
                 if (counter >= 3) {
                     const displayTime = counter - 3; // 화면에는 0~119까지만 보이게
                     eventEmitter.emit('order-update', {
-                        menu: `${menuName} ${count} / ${totalCount}`,
+                        menu: `${orderContext.name} ${count} / ${totalCount}`,
                         status: 'iceCount',
                         message: `제빙기에서 얼음을 받아주세요.`,
                         time: displayTime
@@ -359,12 +373,14 @@ const dispenseIce = (recipe, count, totalCount) => {
                 } else if (valueChanged && stableTime >= totalTime) {
                     // 최소 대기 시간 충족 후 변경된 값이 totalTime만큼 유지된 경우
                     log.info('제빙기 변경된 값이 일정 시간 동안 유지됨. 다음 루틴으로 진행합니다...');
+                    remoteProgress.report('ICE_RETURNED','SUCCEEDED');
                     resolve(); // 작업 완료로 처리
                     return;
                 }
 
                 // 120초 제한 기준은 여전히 counter 123으로
                 if (counter >= 122) {
+                    remoteProgress.report('ICE_TIMEOUT','FAILED');
                     await Ice.sendIceStopPacket();
                     reject(new Error(`"제빙기 123초 경과로 기계가 초기화되었습니다."`));
                     return;
@@ -485,6 +501,7 @@ const dispenseSyrup = async (motor, extraction, hotwater, sparkling) => {
 *  washChk : true 메세지 노출
 * */
 const checkCupSensor = async (expectedState, threshold, washChk, count = null, totalCount = null, admin = false) => {
+    remoteProgress.report(expectedState==='있음'?'WAITING_FOR_CUP':'WAITING_FOR_PICKUP','WAITING');
     log.info('////////--------------- 컵센서 체크 요청 --------------------//////');
     log.info('////////--------------- 컵센서 체크 요청 --------------------//////');
     log.info('////////--------------- 컵센서 체크 요청 --------------------//////');
@@ -496,27 +513,28 @@ const checkCupSensor = async (expectedState, threshold, washChk, count = null, t
         log.info(`컵 센서 time out 여부: ${expectedState} :  ${counter}/ 120`);
 
         if (admin && expectedState === "있음" && washChk) {
-            eventEmitter.emit('order-update', { menu: `${menuName}`, status: 'drinkCount', message: `컵을 음료 투출구에 놓아주세요.`, time: counter });
+            eventEmitter.emit('order-update', { menu: `${orderContext.name}`, status: 'drinkCount', message: `컵을 음료 투출구에 놓아주세요.`, time: counter });
         }
 
         // 모달 동작
         if (expectedState === "있음" && washChk) {
             if (count && totalCount) {
-                eventEmitter.emit('order-update', { menu: `${menuName} ${count} / ${totalCount}`, status: 'drinkCount', message: `컵을 음료 투출구에 놓아주세요.`, time: counter });
+                eventEmitter.emit('order-update', { menu: `${orderContext.name} ${count} / ${totalCount}`, status: 'drinkCount', message: `컵을 음료 투출구에 놓아주세요.`, time: counter });
             } else {
-                eventEmitter.emit('order-update', { menu: `${menuName}`, status: 'drinkCount', message: `컵을 음료 투출구에 놓아주세요.`, time: counter });
+                eventEmitter.emit('order-update', { menu: `${orderContext.name}`, status: 'drinkCount', message: `컵을 음료 투출구에 놓아주세요.`, time: counter });
             }
 
         }
 
         if (expectedState === "없음" && washChk ) {
-            eventEmitter.emit('order-update', { menu: `${menuName} ${count} / ${totalCount}`, status: 'completedCount', message: `음료가 완성되었습니다. 컵을꺼내주세요.`, time: counter });
+            eventEmitter.emit('order-update', { menu: `${orderContext.name} ${count} / ${totalCount}`, status: 'completedCount', message: `음료가 완성되었습니다. 컵을꺼내주세요.`, time: counter });
         }
 
         if (data.cupSensor === expectedState) {
             stateCount++;
             log.info(`컵 센서 여부: '${expectedState}', 횟수: ${stateCount} 회`);
             if (stateCount >= threshold) {
+                remoteProgress.report(expectedState==='있음'?'CUP_CONFIRMED':'PICKUP_CONFIRMED','SUCCEEDED');
                 log.info(`컵 센서 여부: '${expectedState}' 상태,  ${threshold} 회 반복 완료.`);
                 return true; // 조건 충족 시 함수 종료
             }
@@ -532,6 +550,7 @@ const checkCupSensor = async (expectedState, threshold, washChk, count = null, t
     }
 
     log.warn(`센서 타임아웃, 카테고리명 '${expectedState}'.`);
+    remoteProgress.report('SENSOR_TIMEOUT','FAILED');
     return false; // 타임아웃 처리
 };
 
@@ -605,6 +624,7 @@ const checkAutoOperationState = async (expectedState, threshold) => {
 
 
 const useWash = async (data) => {
+    remoteProgress.report('WASHING');
     log.info('////////--------------- 세척 요청 --------------------//////');
     log.info('////////--------------- 세척 요청 --------------------//////');
     log.info('////////--------------- 세척 요청 --------------------//////');
@@ -646,7 +666,7 @@ const useWash = async (data) => {
                 }
             }
             const listData = combinedList[i];
-            eventEmitter.emit('order-update', { menu: menuName, status: 'washStart', message: '커피머신 세척중입니다 잠시만 기다려주세요.' });
+            eventEmitter.emit('order-update', { menu: orderContext.name, status: 'washStart', message: '커피머신 세척중입니다 잠시만 기다려주세요.' });
             log.info(`전체 세척 실행: ${JSON.stringify(listData)}`);
 
             if (listData.type === "garucha") {
@@ -664,17 +684,19 @@ const useWash = async (data) => {
         log.warn("[세척] 메뉴 데이터가 없거나, 오더 데이터가 없습니다.");
     }
     log.info("전체 세척 작업 완료");
-    eventEmitter.emit('order-update', { menu: menuName, status: 'completed', message: '전체 세척 작업 완료.' });
+    eventEmitter.emit('order-update', { menu: orderContext.name, status: 'completed', message: '전체 세척 작업 완료.' });
 };
 
 const adminDrinkOrder = async (recipe) => {
+    remoteProgress.menu({menuId:String(recipe.menuId),orderIndex:1,cupIndex:1,totalCups:1});
+    remoteProgress.report('MENU_STARTED');
     try {
         log.info('////////--------------- 어드민 음료 요청 --------------------//////');
         log.info('////////--------------- 어드민 음료 요청 --------------------//////');
         log.info('////////--------------- 어드민 음료 요청 --------------------//////');
         // 시작 이벤트 전송
-        menuName = recipe.name;
-        eventEmitter.emit('order-update', { menu: menuName, status: 'processing', message: '관리자가 조작중입니다. 음료가 준비중입니다.' });
+        orderContext.name = recipe.name;
+        eventEmitter.emit('order-update', { menu: orderContext.name, status: 'processing', message: '관리자가 조작중입니다. 음료가 준비중입니다.' });
         const sortedItems = [...recipe.items].sort((a, b) => a.no - b.no);
         for (const [index, item] of sortedItems.entries()) {
             try {
@@ -686,7 +708,7 @@ const adminDrinkOrder = async (recipe) => {
                         throw new Error(`120초 경과로 기계가 초기화되었습니다.`);
                     } else {
                         eventEmitter.emit('order-update', {
-                            menu: menuName, // 수정: menuName 변수 대신 recipe.menuName 사용
+                            menu: orderContext.name, // 수정: orderContext.name 변수 대신 recipe.orderContext.name 사용
                             status: 'drink',
                             message: '관리자가 조작중입니다. 음료가 투출 됩니다.'
                         });
@@ -695,6 +717,7 @@ const adminDrinkOrder = async (recipe) => {
                 }
 
                 // 각 타입별 작업 처리
+                remoteProgress.report('INGREDIENT_DISPENSING','STARTED',{ingredientType:item.type,itemIndex:index+1,channel:String(item.value1)});
                 switch (item.type) {
                     case 'coffee':
                         await dispenseCoffee(item.value1, item.value2, item.value3, item.value4);
@@ -716,12 +739,14 @@ const adminDrinkOrder = async (recipe) => {
                         break;
                 }
 
+                remoteProgress.report('INGREDIENT_RETURNED','SUCCEEDED',{ingredientType:item.type,itemIndex:index+1});
+
                 // 마지막 항목 처리
                 if (index === sortedItems.length - 1) {
                     const isEndValid = await checkCupSensor("없음", 3,false);
                     if (!isEndValid) {
                         eventEmitter.emit('order-update', {
-                            menu: recipe.name, // 수정: menuName 변수 대신 recipe.name 사용
+                            menu: recipe.name, // 수정: orderContext.name 변수 대신 recipe.name 사용
                             status: 'completed',
                             message: `"120초 경과로 기계가 초기화되었습니다."`
                         });
@@ -762,8 +787,8 @@ const adminDrinkOrder = async (recipe) => {
                                 }
                                 await new Promise((r) => setTimeout(r, 1000));
                             }
-                            eventEmitter.emit('order-update', { menu: menuName, status: 'completed', message: '전체 세척 작업 완료.' });
-                            menuName = "";
+                            eventEmitter.emit('order-update', { menu: orderContext.name, status: 'completed', message: '전체 세척 작업 완료.' });
+                            orderContext.name = "";
                         }
 
                     }
@@ -776,28 +801,30 @@ const adminDrinkOrder = async (recipe) => {
     } catch (error) {
         throw error; // 에러를 상위로 전파
     } finally {
-        menuName = "";
+        orderContext.name = "";
         // 종료 이벤트 전송 (성공 또는 실패 모두 포함)
         eventEmitter.emit('order-update', {
-            menu: recipe.name, // 수정: menuName 변수 대신 recipe.name 사용
+            menu: recipe.name, // 수정: orderContext.name 변수 대신 recipe.name 사용
             status: 'completed',
             message: '관리자 조작이 완료되었습니다.'
         });
     }
 }
 
-const adminCupOrder = (recipe) => {
+const adminCupOrder = async (recipe) => {
     try {
         log.info('////////--------------- 어드민 컵 요청 --------------------//////');
         log.info('////////--------------- 어드민 컵 요청 --------------------//////');
         log.info('////////--------------- 어드민 컵 요청 --------------------//////');
         // 시작 이벤트 전송
         eventEmitter.emit('order-update', { menu: recipe.name, status: 'processing', message: '관리자가 조작중입니다. 컵이 준비중입니다.' });
-        return new Promise((resolve, reject) => {
+        return await new Promise((resolve, reject) => {
             setTimeout(async () => {
                 try {
                     const result = await Cup.getCupInfo(); // `getSomeData()`는 조회하는 함수입니다.
                     log.info(`menu: ${recipe.name} - [${recipe.menuId}] : 컵디스펜서 상태 cup: ${recipe.cup}, 컵1(PL)모터ON=${result.plasticCup.motorActive}, 컵2(PA)모터ON=${result.paperCup.motorActive}`);
+                    const selected=recipe.cup==='paper'?result.paperCup:result.plasticCup;
+                    if(selected?.motorActive!==0)throw new Error('CUP_NOT_IDLE');
                     eventEmitter.emit('order-update', {
                         menu: recipe.name,
                         status: 'processing',
@@ -819,12 +846,12 @@ const adminCupOrder = (recipe) => {
                         if (counter >= 60) {
                             log.error('[어드민] 어드민 컵 타임아웃 발생. 동작 정지 요청을 보냅니다.');
                             eventEmitter.emit('order-update', {
-                                menu: recipe.name, // 수정: menuName 변수 대신 recipe.name 사용
+                                menu: recipe.name, // 수정: orderContext.name 변수 대신 recipe.name 사용
                                 status: 'completed',
                                 message: "60초 경과로 기계가 초기화되었습니다."
                             });
                             await Cup.stopCupMotor();
-                            resolve();
+                            reject(new Error('CUP_TIMEOUT'));
                             return;
                         }
 
@@ -842,7 +869,7 @@ const adminCupOrder = (recipe) => {
                         if (stopCup >= 2) {
                             log.info(`[어드민] menu: ${recipe.name} - [${recipe.menuId}] : 컵 추출이 완료되었습니다. 동작 정지 요청을 보냅니다.`);
                             eventEmitter.emit('order-update', {
-                                menu: recipe.name, // 수정: menuName 변수 대신 recipe.name 사용
+                                menu: recipe.name, // 수정: orderContext.name 변수 대신 recipe.name 사용
                                 status: 'completed',
                                 message: '관리자 조작이 완료되었습니다.'
                             });
@@ -852,7 +879,7 @@ const adminCupOrder = (recipe) => {
                         }
 
                         // 1초 후에 다시 호출
-                        setTimeout(() => checkCondition(counter + 1), 1000);
+                        setTimeout(() => checkCondition(counter + 1).catch(reject), 1000);
                     }
 
                     // 상태 확인 함수 호출
@@ -867,10 +894,10 @@ const adminCupOrder = (recipe) => {
     } catch (error) {
         throw error; // 에러를 상위로 전파
     } finally {
-        menuName = "";
+        orderContext.name = "";
         // 종료 이벤트 전송 (성공 또는 실패 모두 포함)
         eventEmitter.emit('order-update', {
-            menu: recipe.name, // 수정: menuName 변수 대신 recipe.name 사용
+            menu: recipe.name, // 수정: orderContext.name 변수 대신 recipe.name 사용
             status: 'completed',
             message: '관리자 조작이 완료되었습니다.'
         });
@@ -884,7 +911,7 @@ const adminIceOrder = async (recipe) => {
         log.info('////////--------------- 어드민 출빙 요청 --------------------//////');
         // 시작 이벤트 전송
         eventEmitter.emit('order-update', { menu: recipe.name, status: 'processing', message: '관리자가 조작중입니다. 얼음이 준비중입니다.' });
-        return new Promise(async (resolve, reject) => {
+        return await new Promise(async (resolve, reject) => {
             try {
                 let totalTime = 0;
                 log.info(`[어드민] 얼음 세팅 중: ${recipe.iceTime}초, 물 세팅 중: ${recipe.waterTime}초`);
@@ -901,7 +928,7 @@ const adminIceOrder = async (recipe) => {
                 let valueChanged = false; // 값 변경 여부 플래그
                 let minWaitTime = 7; // 최소 대기 시간 설정
                 let minWaitCounter = 0; // 최소 대기 시간 카운터
-                menuName = recipe.name;
+                orderContext.name = recipe.name;
                 let waterTime = Number(recipe.waterTime);
                 if (Number(recipe.waterTime) >= 3) {
                     waterTime = waterTime - 2;
@@ -910,10 +937,10 @@ const adminIceOrder = async (recipe) => {
                 log.info('[어드민][totalTime] 제빙기 카운트 : ', totalTime);
 
                 // 화면 노출 메세지
-                eventEmitter.emit('order-update', { menu: menuName, status: 'ice', message: '제빙기에서 얼음을 받아주세요.' });
+                eventEmitter.emit('order-update', { menu: orderContext.name, status: 'ice', message: '제빙기에서 얼음을 받아주세요.' });
 
                 for (let counter = 0; counter < 120; counter++) {
-                    eventEmitter.emit('order-update', { menu: menuName, status: 'iceCount', message: '얼음을 받아주세요.', time: counter });
+                    eventEmitter.emit('order-update', { menu: orderContext.name, status: 'iceCount', message: '얼음을 받아주세요.', time: counter });
                     const result = await Ice.getKaiserInfo();
                     const currentHexArray = result.match(/.{1,2}/g); // 2자리씩 끊어서 배열 생성
                     const currentValue = parseInt(currentHexArray[7]); // 16진수 → 10진수 변환
@@ -946,10 +973,10 @@ const adminIceOrder = async (recipe) => {
                         minWaitCounter++;
                         log.info(`[어드민] 최소 대기 시간 유지 중: ${minWaitCounter}/${minWaitTime}초`);
                     } else if (valueChanged && stableTime >= totalTime) {
-                        menuName = "";
+                        orderContext.name = "";
                         // 종료 이벤트 전송 (성공 또는 실패 모두 포함)
                         eventEmitter.emit('order-update', {
-                            menu: recipe.name, // 수정: menuName 변수 대신 recipe.name 사용
+                            menu: recipe.name, // 수정: orderContext.name 변수 대신 recipe.name 사용
                             status: 'completed',
                             message: '관리자 조작이 완료되었습니다.'
                         });
@@ -962,7 +989,7 @@ const adminIceOrder = async (recipe) => {
                     if (counter >= 119) {
                         await Ice.sendIceStopPacket();
                         eventEmitter.emit('order-update', {
-                            menu: recipe.name, // 수정: menuName 변수 대신 recipe.name 사용
+                            menu: recipe.name, // 수정: orderContext.name 변수 대신 recipe.name 사용
                             status: 'completed',
                             message: "120초 경과로 기계가 초기화되었습니다."
                         });
@@ -981,10 +1008,10 @@ const adminIceOrder = async (recipe) => {
     } catch (error) {
         throw error; // 에러를 상위로 전파
     } finally {
-        menuName = "";
+        orderContext.name = "";
         // 종료 이벤트 전송 (성공 또는 실패 모두 포함)
         eventEmitter.emit('order-update', {
-            menu: recipe.name, // 수정: menuName 변수 대신 recipe.name 사용
+            menu: recipe.name, // 수정: orderContext.name 변수 대신 recipe.name 사용
             status: 'completed',
             message: '관리자 조작이 완료되었습니다.'
         });
