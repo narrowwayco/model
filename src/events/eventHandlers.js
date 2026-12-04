@@ -5,6 +5,10 @@ const { pathToFileURL } = require('url');
 const { getBasePath } = require("../aws/s3/utils/cacheDirManager");
 
 function setupEventHandlers(mainWindow) {
+    ipcMain.handle('extra-ice-choice', (event, choice) => {
+        if (event.sender !== mainWindow.webContents || !require('../services/extraIce').isExtraIceEnabled()) return false;
+        return require('../services/extraIce').choose(choice);
+    });
     // 캐시 디렉토리 요청 처리
     ipcMain.handle('get-cache-dir', async () => {
         try {

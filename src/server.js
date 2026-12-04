@@ -328,7 +328,7 @@ server.headersTimeout = 310000;  // Keep-Alive 타임아웃보다 약간 길게 
 
 // 서버 시작 함수
 async function start() {
-    server.listen(3142, '0.0.0.0', () => {
+    server.listen(3142, require('./config/serialSimulator').active() ? '127.0.0.1' : '0.0.0.0', () => {
         log.info('Server running on http://localhost:3142');
     });
 }

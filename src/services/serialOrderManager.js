@@ -12,6 +12,8 @@ const Cup = new CupModule(serialCommCom4);
 const Ice = new IceModule(serialCommCom3);
 const Order = new OrderModule(serialCommCom1);
 const McData = new serialDataManager(serialCommCom1);
+const extraIce = require('./extraIce').createExtraIce({emit:data=>eventEmitter.emit('order-update',data),ice:Ice,logger:log});
+require('./extraIce').setInstance(extraIce);
 
 const orderContext = require('./orderContext');
 
@@ -194,6 +196,11 @@ const processOrder = async (recipe, count, totalCount) => {
                     }
 
                     log.info(`컵 센서 상태 확인 완료 (회수 성공): menuId ${recipe.menuId}`);
+                    // Both virtual and physical development machines offer extra ice.
+                    // Production remains unchanged until physical testing is approved.
+                    if (recipe.iceYn === 'yes' && require('./extraIce').isExtraIceEnabled()) {
+                        await extraIce.offer({menuId:recipe.menuId,menu:recipe.name,cupIndex:count,totalCups:totalCount});
+                    }
                 }
             } catch (error) {
                 log.error(`[에러] 제조 item No ${item.no} in menu ${recipe.menuId}: ${error.message}`);

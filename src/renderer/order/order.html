@@ -386,11 +386,35 @@
             }
         }
 
+        let extraIceChoiceTimer;
+        const extraIcePanel = document.createElement('div');
+        extraIcePanel.style.cssText='display:none;position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,.85);align-items:center;justify-content:center';
+        const extraIceBox=document.createElement('div');
+        extraIceBox.style.cssText='background:white;color:#111;padding:36px;border-radius:18px;text-align:center;max-width:650px;font-size:28px';
+        const extraIceText=document.createElement('p');extraIceBox.append(extraIceText);
+        const extraIceYes=document.createElement('button');extraIceYes.textContent='얼음 추가 (최대 3초)';extraIceYes.style.cssText='background:#1575d8;color:white;padding:20px;margin:12px;border-radius:10px';
+        const extraIceNo=document.createElement('button');extraIceNo.textContent='건너뛰기';extraIceNo.style.cssText='background:#ddd;color:#111;padding:20px;margin:12px;border-radius:10px';
+        extraIceBox.append(extraIceYes,extraIceNo);extraIcePanel.append(extraIceBox);document.body.append(extraIcePanel);
+        function closeExtraIce(){clearInterval(extraIceChoiceTimer);extraIcePanel.style.display='none';}
+        function showExtraIce(data){
+            closeExtraIce();extraIcePanel.style.display='flex';extraIceYes.disabled=extraIceNo.disabled=false;
+            extraIceYes.style.display=extraIceNo.style.display='inline-block';
+            const render=()=>{extraIceText.textContent=`${data.menu} · ${data.cupIndex}/${data.totalCups}\n컵을 제빙기 투출구에 대고 선택해 주세요.\n얼음을 추가로 받으시겠어요? (${Math.max(0,Math.ceil((data.expiresAt-Date.now())/1000))}초)`;};
+            render();extraIceChoiceTimer=setInterval(render,100);
+            for(const [button,accept] of [[extraIceYes,true],[extraIceNo,false]])button.onclick=()=>{
+                extraIceYes.disabled=extraIceNo.disabled=true;
+                window.electronAPI.chooseExtraIce({offerId:data.offerId,accept}).catch(()=>closeExtraIce());
+            };
+        }
         const handlerModal = () => {
             // order 진행상태를 저장하고 모달을 업데이트
             const getOrderFlowData = (data) => {
                 if (data) {
                     orderFlow = data; // orderFlow 업데이트
+                    if(data.status==='extraIceOffer'){showExtraIce(data);return;}
+                    if(data.status==='extraIceRunning'){clearInterval(extraIceChoiceTimer);extraIceText.textContent=data.message;extraIceYes.style.display=extraIceNo.style.display='none';return;}
+                    if(data.status==='extraIceClosed'){closeExtraIce();return;}
+                    if(data.status==='completed'||data.status==='error')closeExtraIce();
                     console.log("랜더러 orderFlow ", orderFlow);
 
                     const orderModal = document.getElementById('orderModal');

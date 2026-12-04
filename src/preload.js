@@ -48,6 +48,7 @@ const vcat = createVcatService({
 
 // contextBridge로 안전하게 API 노출
 contextBridge.exposeInMainWorld('electronAPI', {
+    chooseExtraIce: choice => ipcRenderer.invoke('extra-ice-choice', choice),
 
     // 기존 config.json 자동 진입은 개발 빌드에서만 허용한다.
     isDevelopment,

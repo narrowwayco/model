@@ -4,6 +4,7 @@ const eventEmitter = require('../services/events');
 let win = null;
 
 async function createMainWindow() {
+    const simulator = require('../config/serialSimulator').active();
     const { default: Store } = await import('electron-store'); // 비동기 Import
     const store = new Store();
 
@@ -50,11 +51,22 @@ async function createMainWindow() {
             nodeIntegration: false,
             contextIsolation: true,
             sandbox: false,
+            ...(simulator ? {additionalArguments: ['--serial-simulator', `--serial-simulator-data=${require('electron').app.getPath('userData')}`]} : {}),
         },
-        fullscreen: true,
-        alwaysOnTop: true,
+        fullscreen: !simulator,
+        alwaysOnTop: !simulator,
+        ...(simulator ? {title: 'MODEL · 시리얼 시뮬레이터 테스트 (개발)', resizable: true} : {}),
         autoHideMenuBar: true,
     });
+    if (simulator) win.on('page-title-updated', event => { event.preventDefault(); });
+    if (simulator) {
+        win.webContents.on('preload-error', (_event, _path, error) => require('../logger').error('[SIMULATOR] Preload failed:', error.message));
+        win.webContents.on('did-finish-load', () => {
+            win.webContents.executeJavaScript("typeof window.electronAPI?.setUserLogin")
+                .then(type => require('../logger').info('[SIMULATOR] Login bridge:', type))
+                .catch(error => require('../logger').warn('[SIMULATOR] Bridge check:', error.message));
+        });
+    }
 
     // IPC 리스너 설정 - 렌더러로 데이터 전송
     eventEmitter.on('order-update', (data) => {

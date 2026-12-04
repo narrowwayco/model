@@ -4,6 +4,7 @@
   "main": "src/main.js",
   "scripts": {
     "start": "npm run start:dev",
+    "start:simulator": "node scripts/start-serial-simulator.cjs",
     "start:dev": "npx tailwindcss build src/styles/tailwind.css -o src/styles/output.css && cross-env MODEL_ENV=development NODE_ENV=development electron .",
     "start:prod": "npx tailwindcss build src/styles/tailwind.css -o src/styles/output.css && cross-env MODEL_ENV=production NODE_ENV=production electron .",
     "build:css": "npx tailwindcss -i ./src/styles/tailwind.css -o ./src/styles/output.css --watch",

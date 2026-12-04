@@ -2,6 +2,7 @@ const { app, BrowserWindow} = require('electron');
 const { loadEnvironment } = require('./config/environment');
 
 loadEnvironment({ isPackaged: app.isPackaged });
+const serialSimulator = require('./config/serialSimulator').active();
 // Packaged development check exits before loading any serial or payment modules.
 if (process.env.MODEL_ENV === 'development' && process.argv.includes('--iot-desktop-check')) {
     require('../scripts/iot-desktop-check.cjs');
@@ -74,8 +75,8 @@ async function initializeApp() {
     try {
 
         // 1. 포트 포워딩 설정
-        await setupPortForwarding(3142, 3142);
-        log.info('Port forwarding succeeded on port 3142');
+        if (!serialSimulator) await setupPortForwarding(3142, 3142);
+        log.info(serialSimulator ? '[SIMULATOR] Port forwarding skipped; local serial test only.' : 'Port forwarding succeeded on port 3142');
 
         // 3. Express 서버 시작
         await server.start();
@@ -93,7 +94,7 @@ async function initializeApp() {
                 log.info("✅ userData 가져오기 성공:", { userId: userData?.userId });
 
                 // ✅ Cloudflared 설정 실행
-                if (userData && userData.userId) {
+                if (!serialSimulator && userData && userData.userId) {
                     await setupCloudflare(userData.userId);
                     setInterval(() => checkTunnelHealth(userData.userId), 60000);
                     log.info("✅ Cloudflare Tunnel 설정 완료");
@@ -131,7 +132,7 @@ async function initializeApp() {
         // Optional remote transport; never await MQTT or gate local operation on it.
         developmentIot = startOptionalIot({
             environment: process.env.MODEL_ENV,
-            enabled: process.env.MODEL_IOT_ENABLED === 'true',
+            enabled: !serialSimulator && process.env.MODEL_IOT_ENABLED === 'true',
             directory: path.join(app.getPath('userData'), 'iot'),
             getUser: require('./util/store').getUser,
             remote: server.remoteControl,
@@ -224,8 +225,8 @@ async function initializeApp() {
 })();
 
 app.whenReady().then(() => {
-    registerAutoLaunch();
-    try { startNetworkMonitor(); } catch (error) { log.warn('네트워크 진단 시작 실패:', error.message); }
+    if (!serialSimulator) registerAutoLaunch();
+    try { if (!serialSimulator) startNetworkMonitor(); } catch (error) { log.warn('네트워크 진단 시작 실패:', error.message); }
     initializeApp().catch((err) => log.info('App initialization failed:', err));
 });
 
@@ -236,7 +237,7 @@ app.on('before-quit', () => {
     log.info("⚠️ Electron 종료 → Cloudflare Tunnel도 같이 종료");
     serialPolling.stop();
     stopOrderSalesRetryWorker();
-    stopCloudflareTunnel(); // ✅ Cloudflare 종료
+    if (!serialSimulator) stopCloudflareTunnel(); // ✅ Cloudflare 종료
 });
 
 app.on('window-all-closed', () => {
